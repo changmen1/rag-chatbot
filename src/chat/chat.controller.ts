@@ -51,4 +51,9 @@ export class ChatController implements OnModuleInit {
     async uploadAndIngest(@UploadedFiles() files: Express.Multer.File[]) {
         return this.chatService.handleFileUpload(files);
     }
+
+    @Post('ask')
+    async ask(@Body() body: { question: string }) {
+        return this.chatService.query(body?.question || '');
+    }
 }

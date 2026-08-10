@@ -1,5 +1,8 @@
+import { createStuffDocumentsChain } from "@langchain/classic/chains/combine_documents";
 import { MemoryVectorStore } from "@langchain/classic/vectorstores/memory";
 import { Document } from '@langchain/core/documents';
+import { StringOutputParser } from "@langchain/core/output_parsers";
+import { ChatPromptTemplate } from "@langchain/core/prompts";
 import { OllamaEmbeddings } from '@langchain/ollama';
 import { ChatOpenAI } from '@langchain/openai';
 import { RecursiveCharacterTextSplitter } from '@langchain/textsplitters';
@@ -19,7 +22,7 @@ export class ChatService {
     async init(): Promise<void> {
         //大语言模型
         this.llm = new ChatOpenAI({
-            model: 'google/gemma-4-31b-it:free',
+            model: 'openai/gpt-oss-20b:free',
             apiKey: this.configService.get<string>('OPENROUTER_API_KEY'),
             configuration: { baseURL: 'https://openrouter.ai/api/v1' },
             temperature: 0,
@@ -54,7 +57,6 @@ export class ChatService {
         };
     }
 
-
     // 摄入
     async ingest(body: IngestBodyDto) {
         const textDocs: Document[] = (body.docs || []).map(
@@ -73,7 +75,7 @@ export class ChatService {
         if (allDocs.length === 0) {
             return {
                 success: false,
-                message: '未提供任何文件',
+                message: '未提供任何文件 | 扫描版/图片版 PDF，没有可提取的文本层',
                 chunksAdded: 0,
             };
         }
@@ -94,6 +96,64 @@ export class ChatService {
             chunksAdded: splitDocs.length,
             documentsProcessed: allDocs.length,
             pdfsProcessed: (body.pdfPaths || []).length,
+        };
+    }
+
+    // 问答
+    async query(question: string) {
+        if (!question?.trim()) {
+            return {
+                success: false,
+                message: '问题不能为空',
+                answer: '',
+                sources: [],
+            };
+        }
+
+        // 在矢量存储库中建立检索器 查找最相似的四个文档
+        const retriever = this.vectorStore.asRetriever({
+            k: 4,
+            searchType: 'similarity',
+        });
+
+        const prompt = ChatPromptTemplate.fromMessages([
+            [
+                'system',
+                '请严格根据所提供的上下文作答。如果不知道答案，请回答“不知道”。',
+            ],
+            ['human', 'Question:\n{question}\n\nContext:\n{context}'],
+        ]);
+
+        const ragChain = await createStuffDocumentsChain({
+            llm: this.llm,
+            prompt,
+            outputParser: new StringOutputParser(),
+        });
+
+        const contextDocs = await retriever.invoke(question);
+
+        if (contextDocs.length === 0) {
+            return {
+                success: false,
+                answer: '暂无索引内容。请先导入文档。',
+                sources: [],
+                contextCount: 0,
+            };
+        }
+
+        const answer = await ragChain.invoke({ question, context: contextDocs });
+
+        const sources = Array.from(
+            new Set(
+                contextDocs.map((d) => d.metadata?.source).filter(Boolean) as string[],
+            ),
+        ).slice(0, 10);
+
+        return {
+            success: true,
+            answer,
+            sources,
+            contextCount: contextDocs.length,
         };
     }
 }
